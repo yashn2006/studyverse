@@ -21,6 +21,23 @@ import {
   gradeStudentAnswer,
   extractTopicsFromText,
 } from './server/ai.js';
+import { randomUUID } from 'crypto';
+import {
+  answerDoubt,
+  generateFromPrompt,
+  generateFromText,
+  gradeQuiz,
+  isValidTrack,
+  normalizeTrack,
+  reviseDocument,
+  type GeneratedDocument,
+} from './server/workspace.js';
+import type {
+  DocRevisionSnapshot,
+  SessionSummary,
+  Track,
+  WorkspaceSession,
+} from './src/types/workspace.js';
 import {
   isSupabaseConfigured,
   syncAllForSession,
@@ -469,6 +486,341 @@ app.post('/api/ai/grade-answer', async (req: Request, res: Response) => {
 
     const grade = await gradeStudentAnswer(parsed.data);
     res.json({ grade });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Learning Curve workspace routes (in-memory store, scoped by anonymous ID)
+// ---------------------------------------------------------------------------
+
+const workspaceSessions = new Map<string, WorkspaceSession>();
+const MAX_SOURCE_CHARS = 120000;
+const MAX_SESSION_HISTORY = 10;
+
+const WorkspaceSourceTypeSchema = z.enum(['prompt', 'pdf', 'pptx', 'txt', 'docx', 'paste']);
+
+function toSummary(session: WorkspaceSession): SessionSummary {
+  return {
+    id: session.id,
+    title: session.title,
+    track: session.track,
+    sourceType: session.sourceType,
+    lineCount: session.blocks.length,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+  };
+}
+
+function findOwnedSession(req: Request, res: Response, anonId: string): WorkspaceSession | null {
+  const session = workspaceSessions.get(String(req.params.id));
+  if (!session || session.anonymousSessionId !== anonId) {
+    res.status(404).json({ error: 'Session not found. It may have expired after a server restart.' });
+    return null;
+  }
+  return session;
+}
+
+function makeSnapshot(session: WorkspaceSession, label: string): DocRevisionSnapshot {
+  return {
+    id: `rev-${randomUUID()}`,
+    at: new Date().toISOString(),
+    label,
+    rawSource: session.rawSource,
+    blocks: session.blocks,
+    roadmap: session.roadmap,
+    diagrams: session.diagrams,
+  };
+}
+
+function applyGenerated(
+  session: WorkspaceSession,
+  generated: GeneratedDocument,
+  opts: { track?: Track; prompt?: string; sourceName?: string; sourceType?: WorkspaceSession['sourceType'] }
+): WorkspaceSession {
+  const now = new Date().toISOString();
+  session.title = generated.title || session.title;
+  session.rawSource = generated.rawSource;
+  session.blocks = generated.blocks;
+  session.roadmap = generated.roadmap;
+  session.diagrams = generated.diagrams;
+  session.mcqs = generated.mcqs;
+  session.bank = generated.bank;
+  if (opts.track) session.track = opts.track;
+  if (opts.prompt !== undefined) session.prompt = opts.prompt;
+  if (opts.sourceName) session.sourceName = opts.sourceName;
+  if (opts.sourceType) session.sourceType = opts.sourceType;
+  session.updatedAt = now;
+  return session;
+}
+
+app.get('/api/sessions', (req: Request, res: Response) => {
+  try {
+    const anonId = getAnonId(req, res);
+    if (!anonId) return;
+    const sessions = Array.from(workspaceSessions.values())
+      .filter((s) => s.anonymousSessionId === anonId)
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+      .map(toSummary);
+    res.json({ sessions });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+app.post('/api/sessions', (req: Request, res: Response) => {
+  try {
+    const anonId = getAnonId(req, res);
+    if (!anonId) return;
+    const parsed = z
+      .object({
+        prompt: z.string().trim().max(8000).optional(),
+        track: z.string().trim().max(40).optional(),
+        rawSource: z.string().max(MAX_SOURCE_CHARS).optional(),
+        sourceName: z.string().trim().max(200).optional(),
+        sourceType: WorkspaceSourceTypeSchema.optional(),
+      })
+      .safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid session request.' });
+    }
+    const now = new Date().toISOString();
+    const prompt = parsed.data.prompt?.trim() || '';
+    const trackInput = isValidTrack(parsed.data.track) ? parsed.data.track : normalizeTrack(parsed.data.track, prompt);
+    const initialTrack: Track = trackInput;
+    const sourceType = parsed.data.sourceType || (prompt ? 'prompt' : 'paste');
+    const fallbackTitle =
+      prompt && prompt.length <= 70
+        ? prompt
+        : prompt
+        ? `${prompt.slice(0, 67).trim()}...`
+        : parsed.data.sourceName?.replace(/\.[a-z0-9]+$/i, '') || `${initialTrack} Session`;
+    const session: WorkspaceSession = {
+      id: `ws_${randomUUID()}`,
+      anonymousSessionId: anonId,
+      title: fallbackTitle || 'New Study Session',
+      track: initialTrack,
+      sourceType,
+      sourceName: parsed.data.sourceName,
+      prompt: prompt || undefined,
+      rawSource: parsed.data.rawSource || '',
+      blocks: [],
+      roadmap: [],
+      diagrams: [],
+      mcqs: [],
+      bank: [],
+      doubts: [],
+      attempts: [],
+      revisions: [],
+      revisionCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    workspaceSessions.set(session.id, session);
+    res.status(201).json({ session, summary: toSummary(session) });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+app.get('/api/sessions/:id', (req: Request, res: Response) => {
+  try {
+    const anonId = getAnonId(req, res);
+    if (!anonId) return;
+    const session = findOwnedSession(req, res, anonId);
+    if (!session) return;
+    res.json({ session });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+app.delete('/api/sessions/:id', (req: Request, res: Response) => {
+  try {
+    const anonId = getAnonId(req, res);
+    if (!anonId) return;
+    const session = findOwnedSession(req, res, anonId);
+    if (!session) return;
+    workspaceSessions.delete(session.id);
+    res.json({ ok: true });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+app.post('/api/sessions/:id/ingest', async (req: Request, res: Response) => {
+  try {
+    const anonId = getAnonId(req, res);
+    if (!anonId) return;
+    const session = findOwnedSession(req, res, anonId);
+    if (!session) return;
+
+    const parsed = z
+      .object({
+        text: z.string().max(MAX_SOURCE_CHARS).optional(),
+        prompt: z.string().trim().max(8000).optional(),
+        track: z.string().trim().max(40).optional(),
+        sourceName: z.string().trim().max(200).optional(),
+        sourceType: WorkspaceSourceTypeSchema.optional(),
+      })
+      .safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid ingest request.' });
+    }
+
+    const text = (parsed.data.text || '').trim();
+    const prompt = (parsed.data.prompt || session.prompt || '').trim();
+    const trackHint = parsed.data.track || session.track;
+
+    if (text.length >= 30) {
+      const track = normalizeTrack(trackHint, text);
+      const generated = await generateFromText(text, parsed.data.sourceName || session.sourceName, track, 'ingest');
+      applyGenerated(session, generated, {
+        track,
+        sourceName: parsed.data.sourceName || session.sourceName,
+        sourceType: parsed.data.sourceType || session.sourceType || 'paste',
+      });
+    } else if (prompt.length >= 3) {
+      const track = normalizeTrack(trackHint, prompt);
+      const resolvedTrack: Track = track === 'General' ? 'System Design' : track;
+      const generated = await generateFromPrompt(prompt, resolvedTrack);
+      applyGenerated(session, generated, {
+        track: resolvedTrack,
+        prompt,
+        sourceType: 'prompt',
+      });
+    } else {
+      return res.status(400).json({
+        error: 'Add a study prompt or upload readable material (at least 30 characters).',
+      });
+    }
+
+    res.json({ session });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+app.post('/api/sessions/:id/revise', async (req: Request, res: Response) => {
+  try {
+    const anonId = getAnonId(req, res);
+    if (!anonId) return;
+    const session = findOwnedSession(req, res, anonId);
+    if (!session) return;
+
+    const parsed = z
+      .object({
+        instruction: z.string().trim().max(8000).optional(),
+        text: z.string().max(MAX_SOURCE_CHARS).optional(),
+        track: z.string().trim().max(40).optional(),
+        sourceName: z.string().trim().max(200).optional(),
+        sourceType: WorkspaceSourceTypeSchema.optional(),
+      })
+      .safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid revision request.' });
+    }
+
+    const instruction = (parsed.data.instruction || '').trim();
+    const replacement = (parsed.data.text || '').trim();
+    if (!instruction && replacement.length < 30) {
+      return res.status(400).json({
+        error: 'Describe the change you want, or upload a replacement file with at least 30 characters.',
+      });
+    }
+
+    const track = isValidTrack(parsed.data.track)
+      ? parsed.data.track
+      : parsed.data.track
+      ? normalizeTrack(parsed.data.track, instruction || replacement)
+      : session.track;
+
+    const snapshot = makeSnapshot(session, instruction || `Replaced with ${parsed.data.sourceName || 'new material'}`);
+    const generated = await reviseDocument(session, {
+      instruction,
+      text: replacement.length >= 30 ? replacement : undefined,
+      sourceName: parsed.data.sourceName,
+      track,
+    });
+
+    session.revisions = [snapshot, ...session.revisions].slice(0, MAX_SESSION_HISTORY);
+    session.revisionCount += 1;
+    applyGenerated(session, generated, {
+      track,
+      sourceName: parsed.data.sourceName || session.sourceName,
+      sourceType: replacement.length >= 30
+        ? parsed.data.sourceType || session.sourceType || 'paste'
+        : session.sourceType,
+    });
+    res.json({ session });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+app.post('/api/sessions/:id/doubt', async (req: Request, res: Response) => {
+  try {
+    const anonId = getAnonId(req, res);
+    if (!anonId) return;
+    const session = findOwnedSession(req, res, anonId);
+    if (!session) return;
+
+    const parsed = z
+      .object({
+        lineNumbers: z.array(z.number().int().min(1)).max(20).default([]),
+        question: z.string().trim().min(2, 'Type a question first.').max(2000),
+      })
+      .safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid doubt request.' });
+    }
+
+    const validLines = parsed.data.lineNumbers.filter((n) => n <= session.blocks.length);
+    const question = parsed.data.question.trim();
+    const createdAt = new Date().toISOString();
+    const answer = await answerDoubt(session, validLines, question);
+    session.doubts.push(
+      {
+        id: `doubt-${randomUUID()}`,
+        role: 'user',
+        text: question,
+        lineNumbers: validLines,
+        createdAt,
+      },
+      {
+        id: `doubt-${randomUUID()}`,
+        role: 'assistant',
+        text: answer,
+        lineNumbers: validLines,
+        createdAt: new Date().toISOString(),
+      }
+    );
+    session.updatedAt = createdAt;
+    res.json({ session });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+app.post('/api/sessions/:id/quiz/submit', (req: Request, res: Response) => {
+  try {
+    const anonId = getAnonId(req, res);
+    if (!anonId) return;
+    const session = findOwnedSession(req, res, anonId);
+    if (!session) return;
+
+    const parsed = z
+      .object({ answers: z.record(z.string(), z.number().int().min(0).max(3)) })
+      .safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid quiz submission.' });
+    }
+
+    const { attempt } = gradeQuiz(session, parsed.data.answers);
+    session.attempts = [attempt, ...session.attempts].slice(0, 30);
+    session.updatedAt = attempt.createdAt;
+    res.json({ session, attempt });
   } catch (err) {
     handleError(res, err);
   }
