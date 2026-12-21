@@ -1,25 +1,20 @@
 import { useRef, useState } from 'react';
 import {
   ArrowUp,
-  Coffee,
   FileText,
   Loader2,
   Paperclip,
   RotateCcw,
-  Server,
-  Terminal,
   Trash2,
   Waypoints,
   X,
 } from 'lucide-react';
-import { TRACKS, type SessionSummary, type Track, type WorkspaceSession } from '../../types/workspace';
+import type { SessionSummary, WorkspaceSession } from '../../types/workspace';
 import { extractUploadText } from '../../lib/workspaceFile';
 
 interface SidebarProps {
   sessions: SessionSummary[];
   activeId: string | null;
-  track: Track;
-  onTrackChange: (track: Track) => void;
   onSelect: (id: string) => void;
   onDelete: (id: string) => void;
   onCreate: (payload: {
@@ -27,25 +22,21 @@ interface SidebarProps {
     text?: string;
     sourceName?: string;
     sourceType?: WorkspaceSession['sourceType'];
-    track: Track;
+    file?: File | null;
   }) => Promise<void>;
   onReplayIntro: () => void;
   creating: boolean;
   sessionsLoading: boolean;
 }
 
-const TRACK_ICONS: Record<string, typeof Waypoints> = {
-  'System Design': Waypoints,
-  DevOps: Server,
-  'C++': Terminal,
-  Java: Coffee,
-};
+function sourceLabel(s: SessionSummary): string {
+  if (s.sourceType === 'prompt') return `v${s.versionCount} · roadmap`;
+  return `v${s.versionCount} · ${s.sourceName || s.sourceType.toUpperCase()}`;
+}
 
 export function Sidebar({
   sessions,
   activeId,
-  track,
-  onTrackChange,
   onSelect,
   onDelete,
   onCreate,
@@ -58,6 +49,7 @@ export function Sidebar({
     name: string;
     text: string;
     sourceType: WorkspaceSession['sourceType'];
+    raw: File;
   } | null>(null);
   const [extracting, setExtracting] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -71,7 +63,7 @@ export function Sidebar({
     setExtracting(true);
     try {
       const res = await extractUploadText(picked);
-      setFile({ name: res.sourceName, text: res.text, sourceType: res.sourceType });
+      setFile({ name: res.sourceName, text: res.text, sourceType: res.sourceType, raw: picked });
     } catch (err) {
       setFile(null);
       setFileError((err as Error).message || 'Could not read this file.');
@@ -98,7 +90,7 @@ export function Sidebar({
         text: file?.text,
         sourceName: file?.name,
         sourceType: file ? file.sourceType : 'prompt',
-        track,
+        file: file?.raw ?? null,
       });
       setPromptText('');
       setFile(null);
@@ -144,35 +136,6 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* Track pills */}
-      <div className="border-b border-[#E2E8F0] px-4 py-3">
-        <p className="mb-2 text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400">
-          Track
-        </p>
-        <div className="flex flex-wrap gap-1.5">
-          {TRACKS.map((name) => {
-            const Icon = TRACK_ICONS[name] || Waypoints;
-            const active = track === name;
-            return (
-              <button
-                key={name}
-                type="button"
-                onClick={() => onTrackChange(name)}
-                aria-pressed={active}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                  active
-                    ? 'border-[#00BFFF] bg-[#00BFFF] text-white shadow-[0_6px_16px_-8px_rgba(0,191,255,0.9)]'
-                    : 'border-[#E2E8F0] bg-white text-slate-600 hover:border-[#87CEFA] hover:bg-[#87CEFA]/10 hover:text-[#0F172A]'
-                }`}
-              >
-                <Icon className="h-3 w-3" />
-                {name}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
       {/* Saved sessions */}
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="flex items-center justify-between px-4 pb-1.5 pt-3">
@@ -197,7 +160,7 @@ export function Sidebar({
             <ul className="space-y-1">
               {sessions.map((s) => {
                 const active = activeId === s.id;
-                const Icon = TRACK_ICONS[s.track] || FileText;
+                const Icon = s.sourceType === 'prompt' ? Waypoints : FileText;
                 return (
                   <li key={s.id} className="group relative">
                     <button
@@ -221,7 +184,7 @@ export function Sidebar({
                           {s.title}
                         </span>
                         <span className="mt-0.5 block truncate text-[10.5px] text-slate-400">
-                          {s.track} · {s.lineCount} lines
+                          {s.track} · {sourceLabel(s)}
                         </span>
                       </span>
                     </button>
@@ -250,7 +213,7 @@ export function Sidebar({
         <input
           ref={fileInputRef}
           type="file"
-          accept=".pdf,.pptx,.ppt,.txt,.md,.docx"
+          accept=".pdf,.pptx,.txt,.md,.docx"
           className="hidden"
           onChange={(e) => {
             const picked = e.target.files?.[0];
@@ -291,7 +254,7 @@ export function Sidebar({
               }
             }}
             rows={3}
-            placeholder='e.g. "I want to study System Design, give me a proper roadmap with notes"'
+            placeholder='Type any topic or request, e.g. "I want to learn System Design"'
             className="w-full resize-none bg-transparent px-1.5 pt-1 text-[12.5px] leading-5 text-[#0F172A] placeholder:text-slate-400 focus:outline-none"
             disabled={creating}
           />
@@ -318,6 +281,7 @@ export function Sidebar({
               onClick={() => void handleSubmit()}
               disabled={creating || extracting}
               aria-label="Start study session"
+              title="Start study session"
               className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#00BFFF] text-white shadow-[0_8px_18px_-8px_rgba(0,191,255,0.95)] transition-colors hover:bg-[#00a6e0] disabled:opacity-50"
             >
               {creating ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
@@ -325,12 +289,15 @@ export function Sidebar({
           </div>
         </div>
 
-        {fileError ? <p className="mt-2 text-[11px] leading-4 text-amber-700">{fileError}</p> : null}
-        {localError ? <p className="mt-2 text-[11px] leading-4 text-rose-600">{localError}</p> : null}
+        <p className="mt-2 px-1 text-[10px] leading-4 text-slate-400">
+          Track and roadmap are inferred from your prompt or file.
+        </p>
+        {fileError ? <p className="mt-1.5 text-[11px] leading-4 text-amber-700">{fileError}</p> : null}
+        {localError ? <p className="mt-1.5 text-[11px] leading-4 text-rose-600">{localError}</p> : null}
         {creating ? (
           <p className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-500">
             <Loader2 className="h-3 w-3 animate-spin" />
-            Building your numbered study document...
+            Building your roadmap and study document...
           </p>
         ) : null}
       </div>

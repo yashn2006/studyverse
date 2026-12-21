@@ -1,36 +1,35 @@
-import { ArrowRight, Coffee, Server, ShieldAlert, Terminal, Waypoints } from 'lucide-react';
+import { ArrowRight, GitBranch, ListChecks, MessagesSquare, ShieldAlert, Tags } from 'lucide-react';
 
 interface OnboardingProps {
   onContinue: () => void;
 }
 
-const TRACK_CARDS = [
+const FEATURES = [
   {
-    name: 'System Design',
-    icon: Waypoints,
-    line: 'Scaling, caching, queues, and trade-offs.',
+    title: 'Roadmap first',
+    icon: GitBranch,
+    line: 'Every session starts with a roadmap inferred from your prompt or file.',
   },
   {
-    name: 'DevOps',
-    icon: Server,
-    line: 'Pipelines, containers, deploy, and observe.',
+    title: 'Tag any anchor',
+    icon: Tags,
+    line: 'Click a paragraph (P-1, P-2) or a diagram (D-1, D-2) to attach it to a doubt.',
   },
   {
-    name: 'C++',
-    icon: Terminal,
-    line: 'Memory, RAII, smart pointers, and STL.',
+    title: 'Doubt Solver',
+    icon: MessagesSquare,
+    line: 'Get intuition, a step-by-step breakdown, an example, and pitfalls.',
   },
   {
-    name: 'Java',
-    icon: Coffee,
-    line: 'JVM, OOP, collections, exceptions, and threads.',
+    title: 'Question bank',
+    icon: ListChecks,
+    line: '10+ MCQs, 10+ interview questions, and 10+ competitive problems per document.',
   },
 ];
 
 export function Onboarding({ onContinue }: OnboardingProps) {
   return (
     <div className="relative min-h-screen w-full overflow-hidden bg-[#F7FAFC]">
-      {/* Soft light accents */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute -top-40 -left-24 h-[420px] w-[420px] rounded-full bg-[#87CEFA]/35 blur-3xl"
@@ -55,13 +54,7 @@ export function Onboarding({ onContinue }: OnboardingProps) {
                   strokeWidth="2"
                   strokeLinecap="round"
                 />
-                <path
-                  d="M3 20.5H21"
-                  stroke="currentColor"
-                  strokeWidth="1.4"
-                  strokeOpacity="0.4"
-                  strokeLinecap="round"
-                />
+                <path d="M3 20.5H21" stroke="currentColor" strokeWidth="1.4" strokeOpacity="0.4" strokeLinecap="round" />
               </svg>
             </span>
             <span className="text-[11px] font-semibold uppercase tracking-[0.22em] text-slate-500">
@@ -74,23 +67,23 @@ export function Onboarding({ onContinue }: OnboardingProps) {
           </h1>
 
           <p className="mt-5 max-w-2xl text-[15px] leading-7 text-slate-600 sm:text-base">
-            Turn raw notes, slides, PDFs, or a simple request into a numbered living study document.
-            Tag any line, ask a focused doubt, test yourself with MCQs, and practise interview
-            questions — all in one calm workspace.
+            Turn any prompt, PDF, PPTX, or TXT file into a roadmap-first study workspace. The track
+            and roadmap come from your material. Every paragraph and diagram gets a tag anchor for
+            focused doubts. Each revision adds a new version and keeps the old ones.
           </p>
 
           <div className="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {TRACK_CARDS.map((card) => {
+            {FEATURES.map((card) => {
               const Icon = card.icon;
               return (
                 <div
-                  key={card.name}
+                  key={card.title}
                   className="rounded-2xl border border-[#E2E8F0] bg-white/80 p-4 transition-colors hover:border-[#87CEFA] hover:bg-[#87CEFA]/10"
                 >
                   <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#87CEFA]/25 text-[#0369a1]">
                     <Icon className="h-4 w-4" />
                   </div>
-                  <p className="mt-3 text-sm font-semibold text-[#0F172A]">{card.name}</p>
+                  <p className="mt-3 text-sm font-semibold text-[#0F172A]">{card.title}</p>
                   <p className="mt-1 text-xs leading-5 text-slate-500">{card.line}</p>
                 </div>
               );
@@ -101,8 +94,10 @@ export function Onboarding({ onContinue }: OnboardingProps) {
             <div className="flex items-start gap-2.5 text-xs leading-5 text-slate-500">
               <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[#0284c7]" />
               <p className="max-w-md">
-                <span className="font-semibold text-slate-600">Study aid only.</span> AI-generated
-                outputs may contain errors. Verify critical facts against your source material.
+                <span className="font-semibold text-slate-600">Study aid only.</span>{' '}
+                AI-generated summaries, explanations, and questions may contain errors. They are
+                never guaranteed to be correct. Verify critical details against your source
+                material.
               </p>
             </div>
 

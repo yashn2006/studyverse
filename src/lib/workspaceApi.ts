@@ -1,7 +1,9 @@
 import type {
+  DoubtMode,
+  DoubtThreadMessage,
   QuizAttemptRecord,
   SessionSummary,
-  Track,
+  TargetRef,
   WorkspaceSession,
 } from '../types/workspace';
 import { getOrCreateAnonymousSessionId } from './storage';
@@ -49,10 +51,10 @@ export const workspaceApi = {
 
   createSession: async (payload: {
     prompt?: string;
-    track?: Track;
     rawSource?: string;
     sourceName?: string;
     sourceType?: WorkspaceSession['sourceType'];
+    forceLive?: boolean;
   }): Promise<WorkspaceSession> => {
     const res = await requestJson<{ session: WorkspaceSession }>('/api/sessions', {
       method: 'POST',
@@ -77,9 +79,9 @@ export const workspaceApi = {
     payload: {
       text?: string;
       prompt?: string;
-      track?: Track;
       sourceName?: string;
       sourceType?: WorkspaceSession['sourceType'];
+      forceLive?: boolean;
     }
   ): Promise<WorkspaceSession> => {
     const res = await requestJson<{ session: WorkspaceSession }>(
@@ -94,7 +96,6 @@ export const workspaceApi = {
     payload: {
       instruction?: string;
       text?: string;
-      track?: Track;
       sourceName?: string;
       sourceType?: WorkspaceSession['sourceType'];
     }
@@ -108,7 +109,15 @@ export const workspaceApi = {
 
   askDoubt: async (
     id: string,
-    payload: { lineNumbers: number[]; question: string }
+    payload: {
+      question: string;
+      mode?: DoubtMode;
+      targets?: TargetRef[];
+      thread?: DoubtThreadMessage[];
+      targetType?: TargetRef['type'];
+      targetId?: string;
+      revisionId?: string;
+    }
   ): Promise<WorkspaceSession> => {
     const res = await requestJson<{ session: WorkspaceSession }>(
       `/api/sessions/${encodeURIComponent(id)}/doubt`,
@@ -119,11 +128,11 @@ export const workspaceApi = {
 
   submitQuiz: async (
     id: string,
-    answers: Record<string, number>
+    payload: { answers: Record<string, number>; revisionId?: string }
   ): Promise<{ session: WorkspaceSession; attempt: QuizAttemptRecord }> => {
     return requestJson<{ session: WorkspaceSession; attempt: QuizAttemptRecord }>(
       `/api/sessions/${encodeURIComponent(id)}/quiz/submit`,
-      { method: 'POST', body: JSON.stringify({ answers }) }
+      { method: 'POST', body: JSON.stringify(payload) }
     );
   },
 };

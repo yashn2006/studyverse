@@ -1,16 +1,19 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Sparkles, X } from 'lucide-react';
 import { Onboarding } from './components/workspace/Onboarding';
 import { Sidebar } from './components/workspace/Sidebar';
 import { DocumentPane } from './components/workspace/DocumentPane';
 import { AssistantPane } from './components/workspace/AssistantPane';
 import { workspaceApi } from './lib/workspaceApi';
-import type {
-  AssistantTab,
-  QuizAttemptRecord,
-  SessionSummary,
-  Track,
-  WorkspaceSession,
+import {
+  latestVersion,
+  type AssistantTab,
+  type DoubtMode,
+  type DoubtThreadMessage,
+  type QuizAttemptRecord,
+  type SessionSummary,
+  type TargetRef,
+  type WorkspaceSession,
 } from './types/workspace';
 
 const ONBOARDING_KEY = 'learningcurve_onboarded_v1';
@@ -24,12 +27,19 @@ function hasOnboarded(): boolean {
 }
 
 function summaryFromSession(session: WorkspaceSession): SessionSummary {
+  const latest = latestVersion(session);
   return {
     id: session.id,
     title: session.title,
     track: session.track,
     sourceType: session.sourceType,
-    lineCount: session.blocks.length,
+    sourceName: session.sourceName,
+    versionCount: session.versions.length,
+    paragraphCount: latest
+      ? latest.blocks.filter(
+          (b) => b.kind === 'paragraph' || b.kind === 'example' || b.kind === 'topic'
+        ).length
+      : 0,
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
   };
@@ -40,14 +50,15 @@ export default function App() {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [active, setActive] = useState<WorkspaceSession | null>(null);
-  const [track, setTrack] = useState<Track>('System Design');
-  const [selectedLines, setSelectedLines] = useState<number[]>([]);
+  const [selectedTargets, setSelectedTargets] = useState<TargetRef[]>([]);
   const [assistantTab, setAssistantTab] = useState<AssistantTab>('doubt');
   const [creating, setCreating] = useState(false);
   const [revising, setRevising] = useState(false);
   const [asking, setAsking] = useState(false);
   const [submittingQuiz, setSubmittingQuiz] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const pdfUrlsRef = useRef<Record<string, string>>({});
+  const [pdfTick, setPdfTick] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -71,6 +82,15 @@ export default function App() {
     setSessions((prev) => [summary, ...prev.filter((s) => s.id !== summary.id)]);
   }, []);
 
+  const setPdfUrl = useCallback((sessionId: string, file: File | null | undefined) => {
+    if (!file) return;
+    if (pdfUrlsRef.current[sessionId]) {
+      URL.revokeObjectURL(pdfUrlsRef.current[sessionId]);
+    }
+    pdfUrlsRef.current[sessionId] = URL.createObjectURL(file);
+    setPdfTick((n) => n + 1);
+  }, []);
+
   const handleContinue = () => {
     try {
       localStorage.setItem(ONBOARDING_KEY, '1');
@@ -80,37 +100,37 @@ export default function App() {
     setShowOnboarding(false);
   };
 
-  const handleReplayIntro = () => {
-    setShowOnboarding(true);
-  };
-
   const handleCreate = async (payload: {
     prompt?: string;
     text?: string;
     sourceName?: string;
     sourceType?: WorkspaceSession['sourceType'];
-    track: Track;
+    file?: File | null;
+    forceLive?: boolean;
   }) => {
     setCreating(true);
     setLoadError(null);
     try {
       const created = await workspaceApi.createSession({
         prompt: payload.prompt,
-        track: payload.track,
         rawSource: payload.text,
         sourceName: payload.sourceName,
         sourceType: payload.sourceType,
+        forceLive: payload.forceLive,
       });
       const ingested = await workspaceApi.ingest(created.id, {
         text: payload.text,
         prompt: payload.prompt,
-        track: payload.track,
         sourceName: payload.sourceName,
         sourceType: payload.sourceType,
+        forceLive: payload.forceLive,
       });
+      if (payload.file && payload.sourceType === 'pdf') {
+        setPdfUrl(ingested.id, payload.file);
+      }
       setActive(ingested);
       upsertSummary(ingested);
-      setSelectedLines([]);
+      setSelectedTargets([]);
       setAssistantTab('doubt');
     } finally {
       setCreating(false);
@@ -122,7 +142,7 @@ export default function App() {
     try {
       const session = await workspaceApi.getSession(id);
       setActive(session);
-      setSelectedLines([]);
+      setSelectedTargets([]);
       setAssistantTab('doubt');
     } catch (err) {
       setLoadError((err as Error).message || 'Could not open this session.');
@@ -134,23 +154,29 @@ export default function App() {
     try {
       await workspaceApi.deleteSession(id);
       setSessions((prev) => prev.filter((s) => s.id !== id));
+      if (pdfUrlsRef.current[id]) {
+        URL.revokeObjectURL(pdfUrlsRef.current[id]);
+        delete pdfUrlsRef.current[id];
+      }
       if (active?.id === id) {
         setActive(null);
-        setSelectedLines([]);
+        setSelectedTargets([]);
       }
     } catch (err) {
       setLoadError((err as Error).message || 'Could not delete this session.');
     }
   };
 
-  const handleToggleLine = (line: number) => {
-    setSelectedLines((prev) =>
-      prev.includes(line) ? prev.filter((n) => n !== line) : [...prev, line].sort((a, b) => a - b)
+  const handleToggleTarget = (target: TargetRef) => {
+    setSelectedTargets((prev) =>
+      prev.some((t) => t.type === target.type && t.id === target.id)
+        ? prev.filter((t) => !(t.type === target.type && t.id === target.id))
+        : [...prev, target]
     );
   };
 
-  const handleRemoveLine = (line: number) => {
-    setSelectedLines((prev) => prev.filter((n) => n !== line));
+  const handleRemoveTarget = (target: TargetRef) => {
+    setSelectedTargets((prev) => prev.filter((t) => !(t.type === target.type && t.id === target.id)));
   };
 
   const handleRevise = async (payload: {
@@ -158,30 +184,72 @@ export default function App() {
     text?: string;
     sourceName?: string;
     sourceType?: WorkspaceSession['sourceType'];
+    file?: File | null;
   }) => {
     if (!active) return;
     setRevising(true);
     setLoadError(null);
     try {
       const updated = await workspaceApi.revise(active.id, {
-        ...payload,
-        track: active.track === 'General' ? undefined : active.track,
+        instruction: payload.instruction,
+        text: payload.text,
+        sourceName: payload.sourceName,
+        sourceType: payload.sourceType,
       });
+      if (payload.file && payload.sourceType === 'pdf') {
+        setPdfUrl(updated.id, payload.file);
+      }
       setActive(updated);
       upsertSummary(updated);
-      setSelectedLines((prev) => prev.filter((n) => n <= updated.blocks.length));
+      setSelectedTargets([]);
     } finally {
       setRevising(false);
     }
   };
 
-  const handleAsk = async (question: string) => {
+  const handleRegenerate = async () => {
     if (!active) return;
+    const version = latestVersion(active);
+    if (!version) return;
+    setRevising(true);
+    setLoadError(null);
+    try {
+      const isPrompt = active.sourceType === 'prompt' && Boolean(active.prompt);
+      const updated = await workspaceApi.ingest(active.id, {
+        prompt: isPrompt ? active.prompt : undefined,
+        text: isPrompt ? undefined : version.rawSource,
+        sourceName: active.sourceName,
+        sourceType: active.sourceType,
+        forceLive: true,
+      });
+      setActive(updated);
+      upsertSummary(updated);
+      setSelectedTargets([]);
+    } catch (err) {
+      setLoadError((err as Error).message || 'Could not regenerate with AI.');
+    } finally {
+      setRevising(false);
+    }
+  };
+
+  const handleAsk = async (
+    question: string,
+    opts: { mode: DoubtMode; targets: TargetRef[]; thread: DoubtThreadMessage[] }
+  ) => {
+    if (!active) return;
+    const version = latestVersion(active);
+    if (!version) throw new Error('This session has no study document yet.');
     setAsking(true);
     try {
+      const primary = opts.targets[0];
       const updated = await workspaceApi.askDoubt(active.id, {
-        lineNumbers: selectedLines,
         question,
+        mode: opts.mode,
+        targets: opts.targets,
+        thread: opts.thread,
+        targetType: primary?.type,
+        targetId: primary?.id,
+        revisionId: version.id,
       });
       setActive(updated);
       upsertSummary(updated);
@@ -196,9 +264,16 @@ export default function App() {
     if (!active) {
       throw new Error('Open a session first.');
     }
+    const version = latestVersion(active);
+    if (!version) {
+      throw new Error('This session has no MCQs yet.');
+    }
     setSubmittingQuiz(true);
     try {
-      const res = await workspaceApi.submitQuiz(active.id, answers);
+      const res = await workspaceApi.submitQuiz(active.id, {
+        answers,
+        revisionId: version.id,
+      });
       setActive(res.session);
       upsertSummary(res.session);
       return res.attempt;
@@ -211,6 +286,10 @@ export default function App() {
     return <Onboarding onContinue={handleContinue} />;
   }
 
+  const activeVersion = active ? latestVersion(active) : null;
+  const pdfUrl = active ? pdfUrlsRef.current[active.id] || null : null;
+  void pdfTick;
+
   return (
     <div
       className={`flex min-h-screen flex-col bg-[#F7FAFC] text-[#0F172A] lg:grid lg:h-screen lg:overflow-hidden ${
@@ -220,12 +299,10 @@ export default function App() {
       <Sidebar
         sessions={sessions}
         activeId={active?.id || null}
-        track={track}
-        onTrackChange={setTrack}
         onSelect={(id) => void handleSelect(id)}
         onDelete={(id) => void handleDelete(id)}
         onCreate={handleCreate}
-        onReplayIntro={handleReplayIntro}
+        onReplayIntro={() => setShowOnboarding(true)}
         creating={creating}
         sessionsLoading={sessionsLoading}
       />
@@ -235,17 +312,20 @@ export default function App() {
           <DocumentPane
             key={active.id}
             session={active}
-            selectedLines={selectedLines}
-            onToggleLine={handleToggleLine}
+            pdfUrl={pdfUrl}
+            selectedTargets={selectedTargets}
+            onToggleTarget={handleToggleTarget}
             onRevise={handleRevise}
+            onRegenerate={handleRegenerate}
             revising={revising}
           />
           <AssistantPane
             key={`${active.id}-assistant`}
             session={active}
-            selectedLines={selectedLines}
-            onRemoveLine={handleRemoveLine}
-            onClearLines={() => setSelectedLines([])}
+            version={activeVersion}
+            selectedTargets={selectedTargets}
+            onRemoveTarget={handleRemoveTarget}
+            onClearTargets={() => setSelectedTargets([])}
             activeTab={assistantTab}
             onTabChange={setAssistantTab}
             onAsk={handleAsk}
@@ -264,20 +344,20 @@ export default function App() {
               A calm place to master concepts
             </h1>
             <p className="mt-3 text-sm leading-6 text-slate-500">
-              Pick a saved session on the left, or start a new one. Paste notes, attach a PDF or
-              slides, or ask for a roadmap in System Design, DevOps, C++, or Java.
+              Pick a saved session on the left, or start a new one. Type any topic, or attach a PDF,
+              PPTX, or TXT file. The track and roadmap are built from your request.
             </p>
             <div className="mt-6 rounded-2xl border border-[#E2E8F0] bg-[#F7FAFC] px-4 py-3 text-left">
               <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400">
                 Example prompt
               </p>
               <p className="mt-1.5 font-mono text-[11.5px] leading-5 text-slate-600">
-                I want to study System Design, give me a proper roadmap with notes
+                I want to learn System Design
               </p>
             </div>
             <p className="mt-5 text-[10.5px] leading-4 text-slate-400">
-              Your document, doubt thread, quiz attempts, and practice bank open here after you
-              choose or create a session.
+              Your roadmap, study document, doubt thread, and question bank open here after you
+              choose or create a session. AI outputs may contain errors; verify critical details.
             </p>
           </div>
         </main>
